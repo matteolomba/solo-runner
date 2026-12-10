@@ -108,6 +108,18 @@ def test_prepare_runner_copy_skips_state(tmp_path):
     assert (target / "bin" / "Runner.Listener").read_text() == "binary"
 
 
+def test_prepare_runner_copy_does_not_share_inodes_with_the_master(tmp_path):
+    # A job that writes to its slot copy in place must not poison the master
+    # installation every later runner is copied from.
+    runner = make_runner(tmp_path, "exit 0\n")
+    target = runner / "_slots" / "slot-0"
+    prepare_runner_copy(str(runner), str(target))
+    copied = target / "bin" / "Runner.Listener"
+    assert copied.stat().st_ino != (runner / "bin" / "Runner.Listener").stat().st_ino
+    copied.write_text("poisoned\n")
+    assert (runner / "bin" / "Runner.Listener").read_text() == "binary"
+
+
 class FakeGitHub:
     def __init__(self, jobs=None):
         self.auth = type("A", (), {"kind": "token"})()

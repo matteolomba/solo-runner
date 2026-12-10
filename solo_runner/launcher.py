@@ -83,19 +83,14 @@ def clear_dir(path: str) -> None:
                 os.remove(full)
 
 
-def _link_or_copy(src, dst):
-    try:
-        os.link(src, dst)
-    except OSError:
-        shutil.copy2(src, dst)
-
-
 def prepare_runner_copy(runner_dir: str, target: str) -> None:
-    """A fresh copy of the runner installation for one job, hard-linked where possible.
+    """A fresh copy of the runner installation for one job.
 
     Each runner writes its own state (.runner, _diag, self-updates) into its
     directory, so concurrent runners cannot share one, and a new job should not
-    see what the previous one left behind.
+    see what the previous one left behind. Files are copied, not hard-linked:
+    a hard-linked slot file shares its inode with the master installation, so
+    a job writing to it in place would poison every later runner.
     """
     shutil.rmtree(target, ignore_errors=True)
     os.makedirs(target)
@@ -110,11 +105,11 @@ def prepare_runner_copy(runner_dir: str, target: str) -> None:
         ):
             continue
         if os.path.isdir(src) and not os.path.islink(src):
-            shutil.copytree(src, dst, symlinks=True, copy_function=_link_or_copy)
+            shutil.copytree(src, dst, symlinks=True, copy_function=shutil.copy2)
         elif os.path.islink(src):
             os.symlink(os.readlink(src), dst)
         else:
-            _link_or_copy(src, dst)
+            shutil.copy2(src, dst)
 
 
 # --- process isolation --------------------------------------------------------
