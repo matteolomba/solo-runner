@@ -331,6 +331,12 @@ def load(env=None) -> Config:
     config.idle_timeout = _int(env, "IDLE_TIMEOUT", 300, 30)
     config.discovery_interval = _int(env, "DISCOVERY_INTERVAL", 600, 60)
     config.name_prefix = env.get("RUNNER_NAME_PREFIX", "").strip() or "solo-runner"
+    # The prefix starts every runner and container name: keep it a valid,
+    # bounded name fragment (the 64-char budget also holds repo and suffix).
+    if len(config.name_prefix) > 40 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", config.name_prefix):
+        raise ConfigError(
+            f"RUNNER_NAME_PREFIX must be at most 40 chars matching [A-Za-z0-9_.-], got {config.name_prefix!r}"
+        )
     config.work_dir = env.get("WORK_DIR", config.work_dir).rstrip("/") or config.work_dir
     config.runner_dir = env.get("RUNNER_DIR", config.runner_dir).rstrip("/") or config.runner_dir
     config.slots_dir = env.get("SLOTS_DIR", config.runner_dir + "/_slots").rstrip("/")

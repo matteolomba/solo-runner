@@ -37,6 +37,13 @@ def test_state_variable_config():
         load({"GITHUB_TOKEN": "a", "STATE_VARIABLE_INTERVAL": "30"})
 
 
+def test_runner_name_prefix_validation():
+    assert load({"GITHUB_TOKEN": "a", "RUNNER_NAME_PREFIX": "lomba-laptop"}).name_prefix == "lomba-laptop"
+    for bad in ("-leading-dash", "has space", "x" * 41):
+        with pytest.raises(ConfigError, match="RUNNER_NAME_PREFIX"):
+            load({"GITHUB_TOKEN": "a", "RUNNER_NAME_PREFIX": bad})
+
+
 def test_access_token_alias_and_lists():
     env = {"ACCESS_TOKEN": "x", "REPOS": "me/a, me/b me/c", "LABELS": "homelab,gpu", "MAX_CONCURRENT": "3"}
     config = load(env)
