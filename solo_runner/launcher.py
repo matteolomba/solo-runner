@@ -257,7 +257,13 @@ class ContainerLauncher:
         """Run a docker CLI command; its stdout, or LauncherError with its stderr."""
         try:
             result = self._run(["docker", *args], capture_output=True, text=True, timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired) as err:
+        except subprocess.TimeoutExpired:
+            # str(TimeoutExpired) prints the whole argv, --jitconfig included:
+            # it must never reach a log (or the web UI's error list).
+            message = f"docker {args[0]}: timed out after {timeout}s"
+            self.last_error = message
+            raise LauncherError(message) from None
+        except OSError as err:
             self.last_error = f"docker {args[0]}: {err}"
             raise LauncherError(self.last_error) from None
         if result.returncode != 0:

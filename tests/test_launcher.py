@@ -130,6 +130,20 @@ def test_job_docker_host_needs_a_gid(tmp_path, monkeypatch):
     assert container_config(tmp_path, JOB_DOCKER="host").job_docker_gid.isdigit()
 
 
+def test_docker_timeout_does_not_leak_jitconfig_into_the_error(tmp_path):
+    # str(TimeoutExpired) contains the whole argv; the error reaching the log
+    # (and the web UI) must not carry the one-time JIT credential.
+    def run_timed_out(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs.get("timeout", 60))
+
+    launcher = ContainerLauncher(container_config(tmp_path), run=run_timed_out)
+    with pytest.raises(LauncherError) as caught:
+        launcher.docker("run", "--jitconfig", "s3cret-jit-config")
+    assert "s3cret-jit-config" not in str(caught.value)
+    assert "s3cret-jit-config" not in launcher.last_error
+    assert "timed out" in str(caught.value)
+
+
 # --- docker run -------------------------------------------------------------
 
 
