@@ -475,7 +475,12 @@ class Dispatcher:
             self.history.append(
                 dict(slot.info(), finished_at=time.time(), outcome=slot.outcome or slot.result or "finished")
             )
-            self._wake.set()
+            # A failed start must not wake the loop at once: with a persistent
+            # cause (wrong image, Docker down) that is a tight retry loop
+            # minting runners against the rate limit. The next regular poll
+            # round retries anyway.
+            if slot.outcome != "error":
+                self._wake.set()
 
     def register_runner(self, slot: Slot, work: str) -> dict:
         """A JIT config for slot: {"runner": {"id": ...}, "encoded_jit_config": ...}."""
