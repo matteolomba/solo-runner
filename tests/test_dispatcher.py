@@ -11,6 +11,7 @@ from solo_runner.dispatcher import (
     label_mismatch,
     pick_jobs,
     prepare_runner_copy,
+    runner_name,
     runner_env,
 )
 
@@ -25,6 +26,16 @@ def make_config(tmp_path, **extra):
         **extra,
     }
     return load(env)
+
+
+def test_runner_name_never_truncates_the_unique_suffix():
+    long_repo = "me/" + "x" * 80
+    first = runner_name("solo-runner", long_repo, 1760000000, 0)
+    second = runner_name("solo-runner", long_repo, 1760000000, 1)
+    assert len(first) == 64 and first.endswith("-1760000000-0")
+    assert len(second) == 64 and second.endswith("-1760000000-1")
+    assert first != second
+    assert runner_name("solo-runner", "me/app", 1760000000, 0) == "solo-runner-app-1760000000-0"
 
 
 def test_job_matches(tmp_path):

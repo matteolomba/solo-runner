@@ -146,6 +146,21 @@ def queued_seconds(created_at: str, now: float) -> float | None:
     return max(0.0, now - created)
 
 
+def runner_name(prefix: str, repo: str, at: int, index: int) -> str:
+    """A runner (and container) name of at most 64 characters.
+
+    The timestamp+slot suffix is what makes names unique, so a long repo
+    name loses characters from the middle of the name, never from the end:
+    truncating the whole string could make two runners collide on one name,
+    and cleanup removes containers by name.
+    """
+    short = repo.split("/", 1)[1] if "/" in repo else repo
+    suffix = f"-{at}-{index}"
+    head = f"{prefix}-{short}"
+    room = 64 - len(suffix)
+    return head[:room] + suffix if room > 0 else head[:64]
+
+
 class Slot:
     """One running (or starting) JIT runner."""
 
@@ -474,8 +489,7 @@ class Dispatcher:
         launcher = self.launcher
         try:
             launcher.prepare(slot)
-            short = slot.repo.split("/", 1)[1]
-            slot.name = f"{config.name_prefix}-{short}-{int(time.time())}-{slot.index}"[:64]
+            slot.name = runner_name(config.name_prefix, slot.repo, int(time.time()), slot.index)
             jit = self.register_runner(slot, launcher.work_folder(slot))
             slot.runner_id = jit["runner"]["id"]
             self.metrics.inc("solo_runner_runners_started_total", repo=slot.repo)
