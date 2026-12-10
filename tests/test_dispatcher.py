@@ -78,6 +78,21 @@ def test_state_variable_failure_never_blocks_dispatch(tmp_path):
     assert "me/a" in dispatcher._state_var_errors
 
 
+def test_scan_spawns_no_workers_while_earlier_ones_are_stuck(tmp_path):
+    # All 16 scan slots held by earlier rounds: a new round returns at once
+    # with no results instead of piling up another batch of threads.
+    config = make_config(tmp_path, LABELS="homelab")
+    gh = FakeGitHub({"me/a": []})
+    dispatcher = Dispatcher(config, github=gh)
+    for _ in range(16):
+        assert dispatcher._scan_slots.acquire(blocking=False)
+    started = time.monotonic()
+    assert dispatcher._scan_all(["me/a"]) == {}
+    assert time.monotonic() - started < 5  # not the 120s scan timeout
+    for _ in range(16):
+        dispatcher._scan_slots.release()
+
+
 def test_job_matches(tmp_path):
     config = make_config(tmp_path, LABELS="homelab")
     arch = config.arch

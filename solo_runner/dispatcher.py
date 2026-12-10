@@ -253,6 +253,9 @@ class Dispatcher:
         self.heartbeat_state = {}  # at, ok, error of the last heartbeat
         self._state_var_last = {}  # repo -> (value, monotonic) of the last STATE_VARIABLE attempt
         self._state_var_errors = {}  # repo -> last STATE_VARIABLE error already logged
+        # At most 16 scan workers alive in total, across rounds: a request
+        # that never returns must not accumulate a new thread every tick.
+        self._scan_slots = threading.BoundedSemaphore(16)
 
     # --- repos ------------------------------------------------------------
 
@@ -366,20 +369,32 @@ class Dispatcher:
         results, lock, done = {}, threading.Lock(), threading.Event()
 
         def work():
-            while True:
-                try:
-                    repo = todo.get_nowait()
-                except queue.Empty:
-                    return
-                found = self._scan(repo)
-                with lock:
-                    results[repo] = found
-                    if len(results) == len(repos):
-                        done.set()
+            try:
+                while True:
+                    try:
+                        repo = todo.get_nowait()
+                    except queue.Empty:
+                        return
+                    found = self._scan(repo)
+                    with lock:
+                        results[repo] = found
+                        if len(results) == len(repos):
+                            done.set()
+            finally:
+                self._scan_slots.release()
 
+        spawned = 0
         for _ in range(min(len(repos), 16)):
-            threading.Thread(target=work, name="scan", daemon=True).start()
-        done.wait(self.scan_timeout)
+            if not self._scan_slots.acquire(blocking=False):
+                break  # earlier rounds' workers are still stuck: spawn no more
+            try:
+                threading.Thread(target=work, name="scan", daemon=True).start()
+                spawned += 1
+            except RuntimeError:
+                self._scan_slots.release()
+                break
+        if spawned:
+            done.wait(self.scan_timeout)
         with lock:
             return dict(results)
 
