@@ -1,0 +1,26 @@
+name: Build image (manual)
+
+# Image builds pull large base layers and take minutes: build only when
+# asked for, never on push. Publishing stays with release.yml (tags); this
+# workflow only proves the Dockerfile builds and the image starts.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image
+        run: docker build -t solo-runner:manual .
+      - name: The dispatcher starts and asks for a credential
+        run: |
+          set +e
+          out=$(docker run --rm solo-runner:manual 2>&1)
+          code=$?
+          echo "$out"
+          test "$code" -eq 2
+          echo "$out" | grep -q "GITHUB_TOKEN"
