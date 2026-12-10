@@ -160,6 +160,12 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
    docker compose up -d
    docker compose logs -f           # "serving N repos"
    ```
+
+On a dedicated laptop (CachyOS/Arch), [`deploy/laptop/install.sh`](deploy/laptop/README.md)
+does all of this interactively: it creates the runner user, writes the
+deployment under `/opt/solo-runner`, builds the image from this checkout,
+installs a systemd service, and can set lid/sleep and battery-charge options.
+`--dry-run` prints the plan and rendered files without changing anything.
 3. **Point a workflow at it.** A job is taken when every label it asks for is
    one the runner has, including all of `LABELS`:
    ```yaml
