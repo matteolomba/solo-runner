@@ -61,6 +61,7 @@ The step-by-step flow is in [How it works](#how-it-works).
 - [Web UI](#web-ui)
 - [Several hosts and scale set mode (experimental)](#several-hosts-and-scale-set-mode-experimental)
 - [Bring your own runner image](#bring-your-own-runner-image)
+- [Falling back to GitHub-hosted runners](#falling-back-to-github-hosted-runners)
 - [How it works](#how-it-works)
 - [How it compares](#how-it-compares)
 - [Troubleshooting](#troubleshooting)
@@ -88,7 +89,9 @@ you trust before you start.
   job runs in a fresh container of its own that is removed afterwards
   ([Runner isolation](#runner-isolation)); solo-runner then needs Docker (the
   socket, or a socket proxy), which makes the dispatcher root-equivalent on
-  the host, but the jobs get no Docker unless `JOB_DOCKER=host`.
+  the host, but the jobs get no Docker unless `JOB_DOCKER=host` (globally, or
+  per repo with `job_docker: host` in the config file: only that repo's jobs
+  then get the socket, the others stay socketless).
 - **Your token stays out of jobs.** The dispatcher reads `GITHUB_TOKEN` and
   removes it from the environment before any runner starts. A job with the
   Docker socket can still read it from the container's configuration
@@ -97,6 +100,10 @@ you trust before you start.
 - **Least privilege.** A fine-grained PAT limited to the repos you want to
   serve, with *Administration: Read and write* and *Actions: Read*, and an
   expiry date.
+- **`STATE_VARIABLE` is not a secret.** It only ever holds `free`/`busy` plus
+  a timestamp, for workflow routing. Anyone who can read the repo's
+  workflows or variables can learn when this host is busy: acceptable for a
+  personal host, worth knowing before enabling it.
 - **Metrics are readable by every job.** With `METRICS_PORT` set, the
   dispatcher answers `GET /metrics` without authentication. Jobs run in the same
   container (unless `RUNNER_ISOLATION=container`), so any job can read it on
@@ -153,6 +160,12 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
    docker compose up -d
    docker compose logs -f           # "serving N repos"
    ```
+
+On a dedicated laptop (CachyOS/Arch), [`deploy/laptop/install.sh`](deploy/laptop/README.md)
+does all of this interactively: it creates the runner user, writes the
+deployment under `/opt/solo-runner`, builds the image from this checkout,
+installs a systemd service, and can set lid/sleep and battery-charge options.
+`--dry-run` prints the plan and rendered files without changing anything.
 3. **Point a workflow at it.** A job is taken when every label it asks for is
    one the runner has, including all of `LABELS`:
    ```yaml
@@ -187,6 +200,8 @@ with the `_FILE` suffix (`GITHUB_TOKEN_FILE`, `GITHUB_APP_PRIVATE_KEY_FILE`).
 | `IDLE_TIMEOUT` | `300` | Seconds a runner waits for its job before it is removed. |
 | `DISCOVERY_INTERVAL` | `600` | Seconds between two reads of the repo list. |
 | `HEARTBEAT_URL` | – | URL fetched after each successful scan, at most once a minute. |
+| `STATE_VARIABLE` | – | Name of a repository variable kept at `free:<epoch>`/`busy:<epoch>` on every served repo, for workflow routing (see [Falling back to GitHub-hosted runners](#falling-back-to-github-hosted-runners)). Off when unset. |
+| `STATE_VARIABLE_INTERVAL` | `300` | Seconds between refreshes of an unchanged state (minimum 60). State changes are published at once. |
 | `METRICS_PORT` | – | Serve Prometheus metrics on this port at `/metrics`. Off when unset. See [Monitoring](#monitoring). |
 | `METRICS_ADDR` | `0.0.0.0` | Address the metrics endpoint listens on inside the container. |
 | `WEBUI_PORT` | – | Serve the read-only [web UI](#web-ui) on this port. Off when unset. No login: read [Security](#security) first. |
@@ -194,7 +209,7 @@ with the `_FILE` suffix (`GITHUB_TOKEN_FILE`, `GITHUB_APP_PRIVATE_KEY_FILE`).
 | `WEBUI_LOG_LINES` | `2000` | Log lines the web UI keeps in memory (100 to 100000). |
 | `RUNNER_ISOLATION` | `process` | `process`: jobs run in solo-runner's container. `container`: each job in a fresh container of its own. See [Runner isolation](#runner-isolation). |
 | `RUNNER_IMAGE` | the running release | `container` only: image of the job containers, e.g. your own (see [Bring your own runner image](#bring-your-own-runner-image)). Required for builds without a release version. |
-| `JOB_DOCKER` | `none` | `container` only: `host` mounts the host's Docker socket into every job container. Read [Security](#security) first. |
+| `JOB_DOCKER` | `none` | `container` only: `host` mounts the host's Docker socket into every job container. A repo can override it with `job_docker` in the config file. Read [Security](#security) first. |
 | `JOB_DOCKER_SOCKET` | `/var/run/docker.sock` | `container` only: path of the Docker socket **on the host**, for `JOB_DOCKER=host`. |
 | `JOB_DOCKER_GID` | of the mounted socket | `container` only: the host's docker group, for `JOB_DOCKER=host` when solo-runner reaches Docker through a proxy. |
 | `JOB_TOOLCACHE_VOLUME` | – | `container` only: a named volume for `actions/setup-*` installs, shared by the job containers. |
@@ -245,6 +260,13 @@ repos:
   global `MAX_CONCURRENT` still applies on top, so a value above it has no
   effect. While a repo is at its limit, its jobs wait and younger jobs of other
   repos go first.
+- **`job_docker`** replaces `JOB_DOCKER` for the repo (`container` isolation
+  only): `host` gives only this repo's job containers the host Docker socket
+  (root on the host for those jobs, see [Security](#security)); `none`
+  withholds it even when the global default is `host`. Any repo using `host`
+  needs `WORK_DIR` mounted at the same path in the dispatcher container:
+  startup refuses to run runners without it, instead of leaking one job's
+  files into the next.
 - A setting left out keeps the value from the environment. Which repos are
   served is still decided by `REPOS` and `REPO_EXCLUDE` alone; an entry that
   matches no served repo is logged.
@@ -394,6 +416,7 @@ costs a second or two per job. A custom `RUNNER_IMAGE` needs the runner in
 | `solo_runner_jobs_finished_total{repo}` | counter | Jobs whose runner exited after running them (success or failure of the job itself is not known to solo-runner). |
 | `solo_runner_runners_idle_total{repo}` | counter | Runners removed after `IDLE_TIMEOUT` without a job. |
 | `solo_runner_runner_errors_total{repo}` | counter | Runners that failed to register or start. |
+| `solo_runner_state_variable_errors_total{repo}` | counter | STATE_VARIABLE updates that failed (routing only; dispatch continues). |
 | `solo_runner_job_wait_seconds` | histogram | Time from a job being queued to a runner being started for it. |
 | `solo_runner_github_requests_total{status}` | counter | API requests by HTTP status (`304` = cached, free) or `network`. |
 | `solo_runner_github_errors_total{status}` | counter | Failed API requests (status 400 and above, or `network`). |
@@ -540,6 +563,49 @@ It needs `python3` (3.10 or later) and the runner's `run.sh` in `RUNNER_DIR`.
 With `RUNNER_ISOLATION=container`, the job containers can come from another
 image than the dispatcher: set `RUNNER_IMAGE` to any runner image with
 `run.sh` in `RUNNER_DIR` (it does not need Python).
+
+## Falling back to GitHub-hosted runners
+
+With `runs-on: [self-hosted, ...]` a job whose runner is offline waits in
+GitHub's queue (up to 24 hours) instead of failing over: GitHub has no
+fallback between runner pools. For a host that is mine to switch off, route
+each workflow instead. Set `STATE_VARIABLE` (for example `LAPTOP_STATE`):
+solo-runner keeps that repository variable at `free:<epoch>` while a slot is
+free and `busy:<epoch>` while one runs, refreshed every
+`STATE_VARIABLE_INTERVAL` seconds, so a stale value means this host is down.
+The credential needs permission to create and update repository variables
+(a fine-grained PAT: *Variables: Read and write*, on top of the permissions
+above); a failure there is logged and never stops dispatch.
+
+```yaml
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.route.outputs.runner }}
+    steps:
+      - id: route
+        run: |
+          runner='"ubuntu-latest"'
+          state='${{ vars.LAPTOP_STATE }}'
+          kind=${state%%:*}
+          ts=${state##*:}
+          age=$(( $(date +%s) - ts ))
+          if [ "$kind" = free ] && [ "$age" -ge 0 ] && [ "$age" -lt 600 ]; then
+            runner='["self-hosted", "linux", "x64", "laptop"]'
+          fi
+          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+  build:
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.runner) }}
+    steps: [...]
+```
+
+Limits, honestly: the choice is made once, when the workflow starts. A
+second workflow dispatched in the same breath can still choose this host and
+then wait in queue for the busy slot (it is served, just later). If the host
+dies after choosing it, the job stays queued until solo-runner is back;
+nothing re-routes a job already dispatched.
 
 ## How it works
 

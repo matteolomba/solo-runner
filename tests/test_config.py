@@ -17,6 +17,33 @@ def test_minimal_pat_config_defaults():
     assert "GITHUB_TOKEN" not in env
 
 
+def test_both_token_names_are_removed_from_the_environment():
+    # With both names set, `or` short-circuiting must not leave the second
+    # token in the environment the runners inherit.
+    env = {"GITHUB_TOKEN": "first", "ACCESS_TOKEN": "second"}
+    assert load(env).token == "first"
+    assert "GITHUB_TOKEN" not in env and "ACCESS_TOKEN" not in env
+
+
+def test_state_variable_config():
+    config = load({"GITHUB_TOKEN": "a", "STATE_VARIABLE": "LAPTOP_STATE"})
+    assert config.state_variable == "LAPTOP_STATE"
+    assert config.state_variable_interval == 300
+    with pytest.raises(ConfigError, match="STATE_VARIABLE"):
+        load({"GITHUB_TOKEN": "a", "STATE_VARIABLE": "GITHUB_STATE"})
+    with pytest.raises(ConfigError, match="STATE_VARIABLE"):
+        load({"GITHUB_TOKEN": "a", "STATE_VARIABLE": "LAPTOP-STATE"})
+    with pytest.raises(ConfigError, match="STATE_VARIABLE_INTERVAL"):
+        load({"GITHUB_TOKEN": "a", "STATE_VARIABLE_INTERVAL": "30"})
+
+
+def test_runner_name_prefix_validation():
+    assert load({"GITHUB_TOKEN": "a", "RUNNER_NAME_PREFIX": "lomba-laptop"}).name_prefix == "lomba-laptop"
+    for bad in ("-leading-dash", "has space", "x" * 41):
+        with pytest.raises(ConfigError, match="RUNNER_NAME_PREFIX"):
+            load({"GITHUB_TOKEN": "a", "RUNNER_NAME_PREFIX": bad})
+
+
 def test_access_token_alias_and_lists():
     env = {"ACCESS_TOKEN": "x", "REPOS": "me/a, me/b me/c", "LABELS": "homelab,gpu", "MAX_CONCURRENT": "3"}
     config = load(env)
@@ -147,6 +174,27 @@ def test_config_file_first_match_wins(tmp_path):
     assert config.labels_for("me/b") == ["rest"]
 
 
+def test_config_file_per_repo_job_docker(tmp_path):
+    text = "repos:\n  me/docker:\n    job_docker: host\n  me/plain:\n    job_docker: none\n"
+    env = {
+        "GITHUB_TOKEN": "a",
+        "RUNNER_ISOLATION": "container",
+        "RUNNER_IMAGE": "img:1",
+        "JOB_DOCKER_GID": "988",
+        "CONFIG_FILE": write_config(tmp_path, text),
+    }
+    config = load(env)
+    assert config.job_docker_for("me/docker") == "host"
+    assert config.job_docker_for("me/plain") == "none"
+    assert config.job_docker_for("me/other") is None  # global JOB_DOCKER applies
+
+
+def test_config_file_job_docker_needs_container_isolation(tmp_path):
+    text = "repos:\n  me/docker:\n    job_docker: host\n"
+    with pytest.raises(ConfigError, match="only applies with RUNNER_ISOLATION=container"):
+        load({"GITHUB_TOKEN": "a", "CONFIG_FILE": write_config(tmp_path, text)})
+
+
 @pytest.mark.parametrize("text", ["", "# nothing yet\n", "repos:\n"])
 def test_config_file_may_be_empty(tmp_path, text):
     config = load({"GITHUB_TOKEN": "a", "CONFIG_FILE": write_config(tmp_path, text)})
@@ -163,6 +211,7 @@ def test_config_file_may_be_empty(tmp_path, text):
         ("repos:\n  me/a:\n    max_concurrent: two\n", "whole number"),
         ("repos:\n  me/a:\n    max_concurrent: true\n", "whole number"),
         ("repos:\n  me/a:\n    labels: [a b]\n", "spaces"),
+        ("repos:\n  me/a:\n    job_docker: whenever\n", "job_docker must be none or host"),
         ("repos:\n  me/a: solo\n", "expected settings"),
         ("repos:\n  a/b/c:\n    labels: [x]\n", "owner/repo"),
         ("repos:\n  me/a:\n\tlabels: [x]\n", "line 3"),

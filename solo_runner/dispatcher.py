@@ -146,6 +146,21 @@ def queued_seconds(created_at: str, now: float) -> float | None:
     return max(0.0, now - created)
 
 
+def runner_name(prefix: str, repo: str, at: int, index: int) -> str:
+    """A runner (and container) name of at most 64 characters.
+
+    The timestamp+slot suffix is what makes names unique, so a long repo
+    name loses characters from the middle of the name, never from the end:
+    truncating the whole string could make two runners collide on one name,
+    and cleanup removes containers by name.
+    """
+    short = repo.split("/", 1)[1] if "/" in repo else repo
+    suffix = f"-{at}-{index}"
+    head = f"{prefix}-{short}"
+    room = 64 - len(suffix)
+    return head[:room] + suffix if room > 0 else head[:64]
+
+
 class Slot:
     """One running (or starting) JIT runner."""
 
@@ -153,6 +168,7 @@ class Slot:
         self.index = index
         self.repo = repo
         self.queued_at = queued_at  # created_at of the job that made us start it, if known
+        self.job_docker = None  # this repo's JOB_DOCKER override ("none"/"host"); None = global default
         self.name = ""
         self.runner_id = None
         self.got_job = threading.Event()
@@ -235,6 +251,11 @@ class Dispatcher:
         self.repo_errors = {}  # repo -> (time, message) of its last failed scan, until it answers again
         self.mismatched = []  # queued jobs not taken because of their labels, from the last scan
         self.heartbeat_state = {}  # at, ok, error of the last heartbeat
+        self._state_var_last = {}  # repo -> (value, monotonic) of the last STATE_VARIABLE attempt
+        self._state_var_errors = {}  # repo -> last STATE_VARIABLE error already logged
+        # At most 16 scan workers alive in total, across rounds: a request
+        # that never returns must not accumulate a new thread every tick.
+        self._scan_slots = threading.BoundedSemaphore(16)
 
     # --- repos ------------------------------------------------------------
 
@@ -294,6 +315,38 @@ class Dispatcher:
             log(f"heartbeat failed: {err}")
             self.heartbeat_state = {"at": time.time(), "ok": False, "error": str(err)}
 
+    def sync_state_variable(self) -> None:
+        """Keep each served repo's STATE_VARIABLE at free|busy:<epoch>, for workflow routing.
+
+        Workflows read the variable to send the next run here only while this
+        host is alive and has a free slot, and to GitHub-hosted runners
+        otherwise (see README, 'Falling back to GitHub-hosted runners'). The
+        value is non-sensitive. A failed update is logged once per distinct
+        error and retried at the refresh interval; it never stops dispatch.
+        """
+        name = self.config.state_variable
+        if not name:
+            return
+        state = "busy" if self.active() else "free"
+        value = f"{state}:{int(time.time())}"
+        now = time.monotonic()
+        for repo in list(self.repos):
+            last_value, last_at = self._state_var_last.get(repo, ("", 0.0))
+            if last_value.split(":", 1)[0] == state and now - last_at < self.config.state_variable_interval:
+                continue
+            # Record the attempt even on failure: retries wait for the interval.
+            self._state_var_last[repo] = (value, now)
+            try:
+                self.github.set_variable(repo, name, value)
+            except Exception as err:  # noqa: BLE001 - routing must not stop dispatch
+                message = describe(err)
+                self.metrics.inc("solo_runner_state_variable_errors_total", repo=repo)
+                if self._state_var_errors.get(repo) != message:
+                    log(f"{repo}: could not set variable {name}: {message}")
+                    self._state_var_errors[repo] = message
+                continue
+            self._state_var_errors.pop(repo, None)
+
     # --- scanning ---------------------------------------------------------
 
     def _scan(self, repo):
@@ -316,20 +369,32 @@ class Dispatcher:
         results, lock, done = {}, threading.Lock(), threading.Event()
 
         def work():
-            while True:
-                try:
-                    repo = todo.get_nowait()
-                except queue.Empty:
-                    return
-                found = self._scan(repo)
-                with lock:
-                    results[repo] = found
-                    if len(results) == len(repos):
-                        done.set()
+            try:
+                while True:
+                    try:
+                        repo = todo.get_nowait()
+                    except queue.Empty:
+                        return
+                    found = self._scan(repo)
+                    with lock:
+                        results[repo] = found
+                        if len(results) == len(repos):
+                            done.set()
+            finally:
+                self._scan_slots.release()
 
+        spawned = 0
         for _ in range(min(len(repos), 16)):
-            threading.Thread(target=work, name="scan", daemon=True).start()
-        done.wait(self.scan_timeout)
+            if not self._scan_slots.acquire(blocking=False):
+                break  # earlier rounds' workers are still stuck: spawn no more
+            try:
+                threading.Thread(target=work, name="scan", daemon=True).start()
+                spawned += 1
+            except RuntimeError:
+                self._scan_slots.release()
+                break
+        if spawned:
+            done.wait(self.scan_timeout)
         with lock:
             return dict(results)
 
@@ -441,6 +506,7 @@ class Dispatcher:
     def start(self, job) -> Slot:
         with self._lock:
             slot = Slot(self._free_index(), job["repo"], job.get("created_at", ""))
+            slot.job_docker = self.config.job_docker_for(job["repo"])
             self._slots[slot.index] = slot
         slot.thread = threading.Thread(target=self._run_slot, args=(slot,), name=f"slot-{slot.index}", daemon=True)
         slot.thread.start()
@@ -460,7 +526,12 @@ class Dispatcher:
             self.history.append(
                 dict(slot.info(), finished_at=time.time(), outcome=slot.outcome or slot.result or "finished")
             )
-            self._wake.set()
+            # A failed start must not wake the loop at once: with a persistent
+            # cause (wrong image, Docker down) that is a tight retry loop
+            # minting runners against the rate limit. The next regular poll
+            # round retries anyway.
+            if slot.outcome != "error":
+                self._wake.set()
 
     def register_runner(self, slot: Slot, work: str) -> dict:
         """A JIT config for slot: {"runner": {"id": ...}, "encoded_jit_config": ...}."""
@@ -474,8 +545,7 @@ class Dispatcher:
         launcher = self.launcher
         try:
             launcher.prepare(slot)
-            short = slot.repo.split("/", 1)[1]
-            slot.name = f"{config.name_prefix}-{short}-{int(time.time())}-{slot.index}"[:64]
+            slot.name = runner_name(config.name_prefix, slot.repo, int(time.time()), slot.index)
             jit = self.register_runner(slot, launcher.work_folder(slot))
             slot.runner_id = jit["runner"]["id"]
             self.metrics.inc("solo_runner_runners_started_total", repo=slot.repo)
@@ -611,6 +681,7 @@ class Dispatcher:
     def tick(self) -> None:
         """One round: start runners for the oldest matching jobs while slots are free."""
         self.refresh_repos()
+        self.sync_state_variable()
         free = self.config.max_concurrent - self.active()
         if free <= 0:
             # All slots busy: nothing to start, but the dispatcher is alive.
@@ -629,6 +700,9 @@ class Dispatcher:
             more = f", {waiting} more waiting" if waiting > 0 else ""
             log(f"{job['repo']}: next job '{job['run_name']} / {job['name']}' (queued {job['created_at']}{more})")
             self.start(job)
+        if picked:
+            # Slots just filled: publish busy now, not at the next poll.
+            self.sync_state_variable()
 
     def run(self) -> None:
         signal.signal(signal.SIGTERM, self.stop)

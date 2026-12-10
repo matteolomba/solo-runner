@@ -130,6 +130,42 @@ def test_job_docker_host_needs_a_gid(tmp_path, monkeypatch):
     assert container_config(tmp_path, JOB_DOCKER="host").job_docker_gid.isdigit()
 
 
+def test_docker_timeout_does_not_leak_jitconfig_into_the_error(tmp_path):
+    # str(TimeoutExpired) contains the whole argv; the error reaching the log
+    # (and the web UI) must not carry the one-time JIT credential.
+    def run_timed_out(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs.get("timeout", 60))
+
+    launcher = ContainerLauncher(container_config(tmp_path), run=run_timed_out)
+    with pytest.raises(LauncherError) as caught:
+        launcher.docker("run", "--jitconfig", "s3cret-jit-config")
+    assert "s3cret-jit-config" not in str(caught.value)
+    assert "s3cret-jit-config" not in launcher.last_error
+    assert "timed out" in str(caught.value)
+
+
+def test_runner_env_drops_dispatcher_secrets(tmp_path):
+    from solo_runner.launcher import runner_env
+
+    config = container_config(tmp_path)
+    env = runner_env(
+        config,
+        {
+            "PATH": "/usr/bin",
+            "HOME": "/home/runner",
+            "LC_ALL": "C.UTF-8",
+            "AGENT_TOOLSDIRECTORY": "/opt/hostedtoolcache",
+            "HEARTBEAT_URL": "https://hc.example/ping/secret-url",
+            "DOCKER_HOST": "tcp://proxy:2375",
+            "SOME_SECRET": "nope",
+        },
+    )
+    assert env["PATH"] == "/usr/bin" and env["LC_ALL"] == "C.UTF-8"
+    assert env["AGENT_TOOLSDIRECTORY"] == "/opt/hostedtoolcache"
+    assert "HEARTBEAT_URL" not in env and "DOCKER_HOST" not in env and "SOME_SECRET" not in env
+    assert "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT" not in env
+
+
 # --- docker run -------------------------------------------------------------
 
 
@@ -167,6 +203,31 @@ def test_run_args_with_docker_for_jobs(tmp_path, monkeypatch):
     assert args[args.index("--cpus") + 1] == "2" and args[args.index("--memory") + 1] == "3g"
     assert "TZ=Europe/Berlin" in args and "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=1" in args
     assert launcher.work_folder(slot(1)) == work
+
+
+def test_run_args_per_repo_job_docker_overrides_the_global_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("TZ", raising=False)
+    # Global default none, this repo opts in: the slot gets the socket and the host work dir.
+    launcher, _ = make(tmp_path, JOB_DOCKER_GID="988")
+    opted_in = slot(0)
+    opted_in.job_docker = "host"
+    args = launcher.run_args(opted_in, "JIT")
+    assert "--group-add" in args
+    assert launcher.work_folder(opted_in) == str(tmp_path / "work" / "slot-0")
+    # Global default host, this repo opts out: no socket, container-local work dir.
+    launcher, _ = make(tmp_path, JOB_DOCKER="host", JOB_DOCKER_GID="988")
+    opted_out = slot(0)
+    opted_out.job_docker = "none"
+    args = launcher.run_args(opted_out, "JIT")
+    assert "--volume" not in args and "--group-add" not in args
+    assert launcher.work_folder(opted_out) == "/home/runner/_work"
+
+
+def test_startup_refuses_host_docker_without_the_work_dir_mount(tmp_path, monkeypatch):
+    launcher, _ = make(tmp_path, JOB_DOCKER="host", JOB_DOCKER_GID="988")
+    monkeypatch.setattr(launcher_mod, "work_dir_is_mounted", lambda path: False)
+    with pytest.raises(LauncherError, match="WORK_DIR"):
+        launcher.startup()
 
 
 def test_prepare_and_cleanup(tmp_path):

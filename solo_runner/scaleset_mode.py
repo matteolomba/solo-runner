@@ -101,22 +101,20 @@ class Listener(threading.Thread):
         try:
             self.session = self.service.create_session(self.scale_set["id"], name)
         except GitHubError as err:
-            if err.status != 409 or self.opened:
-                if err.status == 409:
-                    # Ours was open before, so the session is someone else's:
-                    # another host started with the same RUNNER_NAME_PREFIX.
-                    raise GitHubError(
-                        f"scale set {name} is used by another host; give every host its own RUNNER_NAME_PREFIX",
-                        409,
-                    ) from None
+            if err.status != 409:
                 raise
-            # On start, an open session is one an earlier container left
-            # behind (kill -9, crash): GitHub keeps it, and refuses a second
-            # one. The set is ours by its name, so it is rebuilt.
-            log(f"{self.repo}: scale set {name} has an open session, recreating the scale set")
-            self.service.delete_scale_set(self.scale_set["id"])
-            self.scale_set = self.service.ensure_scale_set(name, labels)
-            self.session = self.service.create_session(self.scale_set["id"], name)
+            # An open session blocks a second one. It may be this host's own
+            # earlier run (kill -9, crash) or another host started with the
+            # same RUNNER_NAME_PREFIX; from here the two look alike, and
+            # deleting the scale set could destroy a live host's set. Refuse:
+            # the run loop retries, and the operator (or GitHub's own session
+            # expiry) clears the stale session.
+            raise GitHubError(
+                f"scale set {name} already has an open session (stale run of this host, or another host "
+                f"using RUNNER_NAME_PREFIX={name}); give every host its own RUNNER_NAME_PREFIX and close "
+                "the stale session in GitHub if this host is the only one",
+                409,
+            ) from None
         self.opened = True
         self.last_id = None
         with self.lock:

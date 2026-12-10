@@ -302,16 +302,20 @@ def test_listener_tracks_assigned_started_and_completed_jobs(tmp_path):
     assert listener.counts() == (0, 0, None)
 
 
-def test_open_rebuilds_a_set_left_open_but_not_another_hosts(tmp_path):
+def test_open_refuses_a_conflicting_session_instead_of_deleting_the_set(tmp_path):
+    # A 409 on the first open may be another host's live session (same
+    # RUNNER_NAME_PREFIX) or this host's stale one; deleting the scale set
+    # would destroy the live host's listener, so open refuses and retries.
     dispatcher, _ = make_dispatcher(tmp_path)
     svc = FakeService(conflict=1)
     listener = Listener(dispatcher, "me/a", svc)
-    listener.open()
-    assert [c[0] for c in svc.calls] == ["ensure", "delete-set", "ensure", "session"]
-    assert svc.calls[0][1] == "test"
+    with pytest.raises(GitHubError, match="RUNNER_NAME_PREFIX"):
+        listener.open()
+    assert [c[0] for c in svc.calls] == ["ensure"]  # nothing deleted
     svc.conflict = 1
     with pytest.raises(GitHubError, match="RUNNER_NAME_PREFIX"):
         listener.open()
+    assert ("delete-set", 3) not in svc.calls
 
 
 class StubListener:

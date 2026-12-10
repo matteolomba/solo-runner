@@ -44,14 +44,26 @@ class LauncherError(RuntimeError):
     pass
 
 
+_RUNNER_ENV = {
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ", "TERM", "HOSTNAME",
+    "SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "PIP_CERT", "NODE_EXTRA_CA_CERTS",
+    "DEBIAN_FRONTEND",
+}  # fmt: skip
+_RUNNER_ENV_PREFIXES = ("LC_", "AGENT_", "RUNNER_", "XDG_")
+
+
 def runner_env(config, base) -> dict:
-    """The environment a runner (and every job step it starts) gets in process isolation."""
-    env = dict(base)
+    """The environment a runner (and every job step it starts) gets in process isolation.
+
+    An allowlist, not the dispatcher's whole environment: the dispatcher may
+    carry its own secrets (heartbeat URL, a Docker-proxy credential) that a
+    job must not inherit just for sharing a container.
+    """
     # ghcr.io/actions/actions-runner sets ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=1,
     # which copies the runner's internal trace (thousands of lines per job) to
     # stdout. The job's own output is in GitHub's UI anyway, so it is off
     # unless RUNNER_TRACE asks for it.
-    env.pop("ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT", None)
+    env = {name: value for name, value in base.items() if name in _RUNNER_ENV or name.startswith(_RUNNER_ENV_PREFIXES)}
     if config.runner_trace:
         env["ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT"] = "1"
     if os.geteuid() == 0:
@@ -71,19 +83,14 @@ def clear_dir(path: str) -> None:
                 os.remove(full)
 
 
-def _link_or_copy(src, dst):
-    try:
-        os.link(src, dst)
-    except OSError:
-        shutil.copy2(src, dst)
-
-
 def prepare_runner_copy(runner_dir: str, target: str) -> None:
-    """A fresh copy of the runner installation for one job, hard-linked where possible.
+    """A fresh copy of the runner installation for one job.
 
     Each runner writes its own state (.runner, _diag, self-updates) into its
     directory, so concurrent runners cannot share one, and a new job should not
-    see what the previous one left behind.
+    see what the previous one left behind. Files are copied, not hard-linked:
+    a hard-linked slot file shares its inode with the master installation, so
+    a job writing to it in place would poison every later runner.
     """
     shutil.rmtree(target, ignore_errors=True)
     os.makedirs(target)
@@ -98,11 +105,11 @@ def prepare_runner_copy(runner_dir: str, target: str) -> None:
         ):
             continue
         if os.path.isdir(src) and not os.path.islink(src):
-            shutil.copytree(src, dst, symlinks=True, copy_function=_link_or_copy)
+            shutil.copytree(src, dst, symlinks=True, copy_function=shutil.copy2)
         elif os.path.islink(src):
             os.symlink(os.readlink(src), dst)
         else:
-            _link_or_copy(src, dst)
+            shutil.copy2(src, dst)
 
 
 # --- process isolation --------------------------------------------------------
@@ -241,6 +248,25 @@ class ContainerRun:
         return self.poll() is not None
 
 
+def work_dir_is_mounted(path: str) -> bool:
+    """True if `path` itself is a mount point (in this container).
+
+    With JOB_DOCKER=host the dispatcher prepares and empties the job's work
+    directory on the host's filesystem: unless WORK_DIR is mounted at the
+    same path on both sides, clear_dir would silently work on a container-local
+    directory and the previous job's files would leak into the next one.
+    """
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8") as handle:
+            for line in handle:
+                fields = line.split()
+                if len(fields) > 4 and fields[4].replace("\\040", " ") == os.path.abspath(path):
+                    return True
+    except OSError:
+        return os.path.ismount(path)
+    return False
+
+
 class ContainerLauncher:
     isolation = "container"
 
@@ -251,13 +277,24 @@ class ContainerLauncher:
         self.last_error = ""  # of the last failed docker call, for the web UI
         self.server_version = ""
 
+    def _docker_mode(self, slot) -> str:
+        """This slot's effective mode: the repo's own job_docker, else the global JOB_DOCKER."""
+        mode = getattr(slot, "job_docker", None)
+        return self.config.job_docker if mode is None else mode
+
     # --- docker CLI -------------------------------------------------------
 
     def docker(self, *args, timeout=DOCKER_TIMEOUT) -> str:
         """Run a docker CLI command; its stdout, or LauncherError with its stderr."""
         try:
             result = self._run(["docker", *args], capture_output=True, text=True, timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired) as err:
+        except subprocess.TimeoutExpired:
+            # str(TimeoutExpired) prints the whole argv, --jitconfig included:
+            # it must never reach a log (or the web UI's error list).
+            message = f"docker {args[0]}: timed out after {timeout}s"
+            self.last_error = message
+            raise LauncherError(message) from None
+        except OSError as err:
             self.last_error = f"docker {args[0]}: {err}"
             raise LauncherError(self.last_error) from None
         if result.returncode != 0:
@@ -290,7 +327,7 @@ class ContainerLauncher:
         return os.path.join(self.config.work_dir, f"slot-{slot.index}")
 
     def work_folder(self, slot) -> str:
-        if self.config.job_docker == "host":
+        if self._docker_mode(slot) == "host":
             # The job's `docker run -v "$PWD:..."` is resolved on the host: the
             # work directory is a host directory at the same path.
             return self._host_work(slot)
@@ -298,7 +335,7 @@ class ContainerLauncher:
         return f"{self.config.runner_dir}/_work"
 
     def prepare(self, slot) -> None:
-        if self.config.job_docker == "host":
+        if self._docker_mode(slot) == "host":
             # Created here, as uid 1001, so the bind mount does not create it
             # as root on the host. Needs WORK_DIR mounted at the same path.
             clear_dir(self._host_work(slot))
@@ -346,7 +383,7 @@ class ContainerLauncher:
             args += ["--memory", config.job_memory]
         if config.job_toolcache_volume:
             args += ["--volume", f"{config.job_toolcache_volume}:{TOOLCACHE}"]
-        if config.job_docker == "host":
+        if self._docker_mode(slot) == "host":
             work = self._host_work(slot)
             args += [
                 "--volume",
@@ -369,13 +406,30 @@ class ContainerLauncher:
             except LauncherError as err:
                 if "No such" not in str(err):
                     log(f"{slot.repo}: could not remove container {slot.name}: {err}", slot=slot.index)
-        if self.config.job_docker == "host":
+        if self._docker_mode(slot) == "host":
             clear_dir(self._host_work(slot))
 
     def startup(self) -> None:
-        """Say whether Docker answers, and remove what an earlier run left behind."""
-        if self.check():
-            self.remove_orphans()
+        """Say whether Docker answers, and remove what an earlier run left behind.
+
+        With the host Docker socket for any job (global JOB_DOCKER=host or a
+        repo's own job_docker: host), WORK_DIR must be mounted at the same
+        path: without the mount, prepare/cleanup would silently work on a
+        container-local directory and files would leak between jobs. Fail at
+        startup instead of discovering it job by job.
+        """
+        if not self.check():
+            return
+        config = self.config
+        host_docker = config.job_docker == "host" or any(entry.job_docker == "host" for entry in config.repo_settings)
+        if host_docker and not work_dir_is_mounted(config.work_dir):
+            message = (
+                f"JOB_DOCKER=host needs WORK_DIR ({config.work_dir}) mounted at the same path "
+                "in this container (see compose.yaml); refusing to start runners"
+            )
+            log(message)
+            raise LauncherError(message)
+        self.remove_orphans()
 
     def remove_orphans(self) -> None:
         """Runner containers of this RUNNER_NAME_PREFIX left by a crash or kill -9."""

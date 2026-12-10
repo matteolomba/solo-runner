@@ -251,7 +251,7 @@ def _container_isolation(dispatcher, mountinfo) -> list:
         version = f", Docker {launcher.server_version}" if launcher.server_version else ""
         detail = f"Image {config.runner_image}{version}."
         result.append(_check("isolation", "ok", "Every job runs in a container of its own", detail))
-    if config.job_docker == "none":
+    if config.job_docker == "none" and not any(entry.job_docker == "host" for entry in config.repo_settings):
         result.append(
             _check(
                 "docker",
@@ -282,7 +282,8 @@ def _container_isolation(dispatcher, mountinfo) -> list:
                 "docker",
                 "info",
                 "Jobs can use Docker",
-                "JOB_DOCKER=host: every job container gets the host's Docker socket; every job is root on this host.",
+                "JOB_DOCKER=host (globally or for at least one repo): those job containers get the host's Docker"
+                " socket; those jobs are root on this host.",
                 f"WORK_DIR must have the same path on the host as in the container ({work_dir}).",
             )
         )
