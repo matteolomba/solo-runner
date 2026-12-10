@@ -120,3 +120,32 @@ def test_a_broken_answer_becomes_a_github_error():
     gh = GitHub(TokenAuth("t"), opener=lambda req, timeout: Broken({}))
     with pytest.raises(GitHubError, match="IncompleteRead"):
         gh.request("GET", "/repos/me/a/actions/runs")
+
+
+def test_set_variable_creates_on_post():
+    calls = []
+
+    def opener(req, timeout):
+        calls.append((req.get_method(), req.full_url, json.loads(req.data)))
+        return FakeResponse({})
+
+    GitHub(TokenAuth("t"), opener=opener).set_variable("me/a", "LAPTOP_STATE", "free:1")
+    assert calls == [
+        ("POST", "https://api.github.com/repos/me/a/actions/variables", {"name": "LAPTOP_STATE", "value": "free:1"})
+    ]
+
+
+def test_set_variable_updates_on_422():
+    calls = []
+
+    def opener(req, timeout):
+        calls.append((req.get_method(), req.full_url))
+        if req.get_method() == "POST":
+            raise urllib.error.HTTPError(req.full_url, 422, "Unprocessable", {}, io.BytesIO(b"{}"))
+        return FakeResponse({})
+
+    GitHub(TokenAuth("t"), opener=opener).set_variable("me/a", "LAPTOP_STATE", "busy:2")
+    assert calls == [
+        ("POST", "https://api.github.com/repos/me/a/actions/variables"),
+        ("PATCH", "https://api.github.com/repos/me/a/actions/variables/LAPTOP_STATE"),
+    ]

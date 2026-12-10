@@ -251,6 +251,8 @@ class Dispatcher:
         self.repo_errors = {}  # repo -> (time, message) of its last failed scan, until it answers again
         self.mismatched = []  # queued jobs not taken because of their labels, from the last scan
         self.heartbeat_state = {}  # at, ok, error of the last heartbeat
+        self._state_var_last = {}  # repo -> (value, monotonic) of the last STATE_VARIABLE attempt
+        self._state_var_errors = {}  # repo -> last STATE_VARIABLE error already logged
 
     # --- repos ------------------------------------------------------------
 
@@ -309,6 +311,38 @@ class Dispatcher:
         except (urllib.error.URLError, OSError) as err:
             log(f"heartbeat failed: {err}")
             self.heartbeat_state = {"at": time.time(), "ok": False, "error": str(err)}
+
+    def sync_state_variable(self) -> None:
+        """Keep each served repo's STATE_VARIABLE at free|busy:<epoch>, for workflow routing.
+
+        Workflows read the variable to send the next run here only while this
+        host is alive and has a free slot, and to GitHub-hosted runners
+        otherwise (see README, 'Falling back to GitHub-hosted runners'). The
+        value is non-sensitive. A failed update is logged once per distinct
+        error and retried at the refresh interval; it never stops dispatch.
+        """
+        name = self.config.state_variable
+        if not name:
+            return
+        state = "busy" if self.active() else "free"
+        value = f"{state}:{int(time.time())}"
+        now = time.monotonic()
+        for repo in list(self.repos):
+            last_value, last_at = self._state_var_last.get(repo, ("", 0.0))
+            if last_value.split(":", 1)[0] == state and now - last_at < self.config.state_variable_interval:
+                continue
+            # Record the attempt even on failure: retries wait for the interval.
+            self._state_var_last[repo] = (value, now)
+            try:
+                self.github.set_variable(repo, name, value)
+            except Exception as err:  # noqa: BLE001 - routing must not stop dispatch
+                message = describe(err)
+                self.metrics.inc("solo_runner_state_variable_errors_total", repo=repo)
+                if self._state_var_errors.get(repo) != message:
+                    log(f"{repo}: could not set variable {name}: {message}")
+                    self._state_var_errors[repo] = message
+                continue
+            self._state_var_errors.pop(repo, None)
 
     # --- scanning ---------------------------------------------------------
 
@@ -632,6 +666,7 @@ class Dispatcher:
     def tick(self) -> None:
         """One round: start runners for the oldest matching jobs while slots are free."""
         self.refresh_repos()
+        self.sync_state_variable()
         free = self.config.max_concurrent - self.active()
         if free <= 0:
             # All slots busy: nothing to start, but the dispatcher is alive.
@@ -650,6 +685,9 @@ class Dispatcher:
             more = f", {waiting} more waiting" if waiting > 0 else ""
             log(f"{job['repo']}: next job '{job['run_name']} / {job['name']}' (queued {job['created_at']}{more})")
             self.start(job)
+        if picked:
+            # Slots just filled: publish busy now, not at the next poll.
+            self.sync_state_variable()
 
     def run(self) -> None:
         signal.signal(signal.SIGTERM, self.stop)

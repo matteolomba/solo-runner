@@ -6,6 +6,7 @@ import time
 from solo_runner.config import load
 from solo_runner.dispatcher import (
     Dispatcher,
+    Slot,
     filter_repos,
     job_matches,
     label_mismatch,
@@ -14,6 +15,7 @@ from solo_runner.dispatcher import (
     runner_env,
     runner_name,
 )
+from solo_runner.github import GitHubError
 
 
 def make_config(tmp_path, **extra):
@@ -36,6 +38,44 @@ def test_runner_name_never_truncates_the_unique_suffix():
     assert len(second) == 64 and second.endswith("-1760000000-1")
     assert first != second
     assert runner_name("solo-runner", "me/app", 1760000000, 0) == "solo-runner-app-1760000000-0"
+
+
+def test_state_variable_published_free_then_busy(tmp_path):
+    config = make_config(tmp_path, LABELS="homelab", STATE_VARIABLE="LAPTOP_STATE")
+    gh = FakeGitHub({"me/a": [], "me/b": []})
+    dispatcher = Dispatcher(config, github=gh)
+    dispatcher.refresh_repos(force=True)
+    dispatcher.sync_state_variable()
+    assert [(repo, name) for repo, name, _ in gh.variables] == [
+        ("me/a", "LAPTOP_STATE"),
+        ("me/b", "LAPTOP_STATE"),
+    ]
+    assert all(value.startswith("free:") for _, _, value in gh.variables)
+    # Unchanged state inside the interval: no new calls.
+    dispatcher.sync_state_variable()
+    assert len(gh.variables) == 2
+    # A running slot flips the published state at once.
+    dispatcher._slots[0] = Slot(0, "me/a")
+    dispatcher.sync_state_variable()
+    assert gh.variables[-1][2].startswith("busy:")
+    # With the interval at zero, the same state is refreshed on the next sync.
+    config.state_variable_interval = 0
+    before = len(gh.variables)
+    dispatcher.sync_state_variable()
+    assert len(gh.variables) > before
+
+
+def test_state_variable_failure_never_blocks_dispatch(tmp_path):
+    config = make_config(tmp_path, LABELS="homelab", STATE_VARIABLE="LAPTOP_STATE")
+    gh = FakeGitHub({"me/a": []})
+    gh.fail_variables = True
+    dispatcher = Dispatcher(config, github=gh)
+    dispatcher.refresh_repos(force=True)
+    dispatcher.sync_state_variable()  # must not raise
+    dispatcher.sync_state_variable()  # throttled: no second attempt inside the interval
+    assert gh.variables == []
+    assert gh.variable_attempts == 1
+    assert "me/a" in dispatcher._state_var_errors
 
 
 def test_job_matches(tmp_path):
@@ -137,6 +177,9 @@ class FakeGitHub:
         self.jobs = jobs or {}
         self.registered = []
         self.deleted = []
+        self.variables = []
+        self.variable_attempts = 0
+        self.fail_variables = False
         self.lock = threading.Lock()
 
     def repo(self, name):
@@ -159,6 +202,14 @@ class FakeGitHub:
 
     def runners(self, repo):
         return []
+
+    def set_variable(self, repo, name, value):
+        with self.lock:
+            self.variable_attempts += 1
+        if self.fail_variables:
+            raise GitHubError("POST /actions/variables: HTTP 403 forbidden", 403)
+        with self.lock:
+            self.variables.append((repo, name, value))
 
 
 def wait_until(predicate, timeout=10):

@@ -57,6 +57,8 @@ class Config:
     runner_dir: str = "/home/runner"
     slots_dir: str = "/home/runner/_slots"
     heartbeat_url: str = ""
+    state_variable: str = ""  # repo variable kept at free/busy:<epoch> for workflow routing; "" = off
+    state_variable_interval: int = 300  # seconds between refreshes of an unchanged state
     metrics_port: int = 0  # 0 = no metrics endpoint
     metrics_addr: str = "0.0.0.0"
     log_format: str = "text"
@@ -139,6 +141,8 @@ SETTINGS = (
     "RUNNER_DIR",
     "SLOTS_DIR",
     "HEARTBEAT_URL",
+    "STATE_VARIABLE",
+    "STATE_VARIABLE_INTERVAL",
     "METRICS_PORT",
     "METRICS_ADDR",
     "LOG_FORMAT",
@@ -331,6 +335,15 @@ def load(env=None) -> Config:
     config.runner_dir = env.get("RUNNER_DIR", config.runner_dir).rstrip("/") or config.runner_dir
     config.slots_dir = env.get("SLOTS_DIR", config.runner_dir + "/_slots").rstrip("/")
     config.heartbeat_url = env.get("HEARTBEAT_URL", "").strip()
+    config.state_variable = env.get("STATE_VARIABLE", "").strip()
+    if config.state_variable:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", config.state_variable):
+            raise ConfigError(
+                f"STATE_VARIABLE must be a variable name (letters, digits, underscores), got {config.state_variable!r}"
+            )
+        if config.state_variable.upper().startswith("GITHUB_"):
+            raise ConfigError("STATE_VARIABLE must not start with GITHUB_ (reserved by GitHub)")
+    config.state_variable_interval = _int(env, "STATE_VARIABLE_INTERVAL", 300, 60)
     config.metrics_port = _int(env, "METRICS_PORT", 0, 0)
     if config.metrics_port > 65535:
         raise ConfigError(f"METRICS_PORT must be at most 65535, got {config.metrics_port}")

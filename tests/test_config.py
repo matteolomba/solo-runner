@@ -25,6 +25,18 @@ def test_both_token_names_are_removed_from_the_environment():
     assert "GITHUB_TOKEN" not in env and "ACCESS_TOKEN" not in env
 
 
+def test_state_variable_config():
+    config = load({"GITHUB_TOKEN": "a", "STATE_VARIABLE": "LAPTOP_STATE"})
+    assert config.state_variable == "LAPTOP_STATE"
+    assert config.state_variable_interval == 300
+    with pytest.raises(ConfigError, match="STATE_VARIABLE"):
+        load({"GITHUB_TOKEN": "a", "STATE_VARIABLE": "GITHUB_STATE"})
+    with pytest.raises(ConfigError, match="STATE_VARIABLE"):
+        load({"GITHUB_TOKEN": "a", "STATE_VARIABLE": "LAPTOP-STATE"})
+    with pytest.raises(ConfigError, match="STATE_VARIABLE_INTERVAL"):
+        load({"GITHUB_TOKEN": "a", "STATE_VARIABLE_INTERVAL": "30"})
+
+
 def test_access_token_alias_and_lists():
     env = {"ACCESS_TOKEN": "x", "REPOS": "me/a, me/b me/c", "LABELS": "homelab,gpu", "MAX_CONCURRENT": "3"}
     config = load(env)
