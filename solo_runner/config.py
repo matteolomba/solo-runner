@@ -284,7 +284,11 @@ def load(env=None) -> Config:
 
     # GITHUB_TOKEN is the documented name; ACCESS_TOKEN keeps the
     # myoung34/github-runner name working for people coming from there.
-    config.token = _secret(env, "GITHUB_TOKEN") or _secret(env, "ACCESS_TOKEN")
+    # Both are read (and popped) even when the first one wins: a token left
+    # in the environment would be inherited by every job step.
+    first = _secret(env, "GITHUB_TOKEN")
+    second = _secret(env, "ACCESS_TOKEN")
+    config.token = first or second
     config.app_id = env.get("GITHUB_APP_ID", "").strip()
     config.app_private_key = _secret(env, "GITHUB_APP_PRIVATE_KEY")
     config.app_installation_id = env.get("GITHUB_APP_INSTALLATION_ID", "").strip()

@@ -44,14 +44,26 @@ class LauncherError(RuntimeError):
     pass
 
 
+_RUNNER_ENV = {
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ", "TERM", "HOSTNAME",
+    "SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "PIP_CERT", "NODE_EXTRA_CA_CERTS",
+    "DEBIAN_FRONTEND",
+}  # fmt: skip
+_RUNNER_ENV_PREFIXES = ("LC_", "AGENT_", "RUNNER_", "XDG_")
+
+
 def runner_env(config, base) -> dict:
-    """The environment a runner (and every job step it starts) gets in process isolation."""
-    env = dict(base)
+    """The environment a runner (and every job step it starts) gets in process isolation.
+
+    An allowlist, not the dispatcher's whole environment: the dispatcher may
+    carry its own secrets (heartbeat URL, a Docker-proxy credential) that a
+    job must not inherit just for sharing a container.
+    """
     # ghcr.io/actions/actions-runner sets ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=1,
     # which copies the runner's internal trace (thousands of lines per job) to
     # stdout. The job's own output is in GitHub's UI anyway, so it is off
     # unless RUNNER_TRACE asks for it.
-    env.pop("ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT", None)
+    env = {name: value for name, value in base.items() if name in _RUNNER_ENV or name.startswith(_RUNNER_ENV_PREFIXES)}
     if config.runner_trace:
         env["ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT"] = "1"
     if os.geteuid() == 0:

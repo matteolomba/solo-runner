@@ -144,6 +144,28 @@ def test_docker_timeout_does_not_leak_jitconfig_into_the_error(tmp_path):
     assert "timed out" in str(caught.value)
 
 
+def test_runner_env_drops_dispatcher_secrets(tmp_path):
+    from solo_runner.launcher import runner_env
+
+    config = container_config(tmp_path)
+    env = runner_env(
+        config,
+        {
+            "PATH": "/usr/bin",
+            "HOME": "/home/runner",
+            "LC_ALL": "C.UTF-8",
+            "AGENT_TOOLSDIRECTORY": "/opt/hostedtoolcache",
+            "HEARTBEAT_URL": "https://hc.example/ping/secret-url",
+            "DOCKER_HOST": "tcp://proxy:2375",
+            "SOME_SECRET": "nope",
+        },
+    )
+    assert env["PATH"] == "/usr/bin" and env["LC_ALL"] == "C.UTF-8"
+    assert env["AGENT_TOOLSDIRECTORY"] == "/opt/hostedtoolcache"
+    assert "HEARTBEAT_URL" not in env and "DOCKER_HOST" not in env and "SOME_SECRET" not in env
+    assert "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT" not in env
+
+
 # --- docker run -------------------------------------------------------------
 
 

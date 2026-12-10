@@ -17,6 +17,14 @@ def test_minimal_pat_config_defaults():
     assert "GITHUB_TOKEN" not in env
 
 
+def test_both_token_names_are_removed_from_the_environment():
+    # With both names set, `or` short-circuiting must not leave the second
+    # token in the environment the runners inherit.
+    env = {"GITHUB_TOKEN": "first", "ACCESS_TOKEN": "second"}
+    assert load(env).token == "first"
+    assert "GITHUB_TOKEN" not in env and "ACCESS_TOKEN" not in env
+
+
 def test_access_token_alias_and_lists():
     env = {"ACCESS_TOKEN": "x", "REPOS": "me/a, me/b me/c", "LABELS": "homelab,gpu", "MAX_CONCURRENT": "3"}
     config = load(env)
