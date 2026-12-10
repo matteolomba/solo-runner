@@ -1,0 +1,17 @@
+name: WSL smoke (manual)
+
+# Temporary smoke workflow: dispatch only while the WSL runner is online.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: [self-hosted, linux, x64, wsl]
+    steps:
+      - run: |
+          hostname
+          uname -a
+          pwd
