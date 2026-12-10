@@ -205,6 +205,31 @@ def test_run_args_with_docker_for_jobs(tmp_path, monkeypatch):
     assert launcher.work_folder(slot(1)) == work
 
 
+def test_run_args_per_repo_job_docker_overrides_the_global_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("TZ", raising=False)
+    # Global default none, this repo opts in: the slot gets the socket and the host work dir.
+    launcher, _ = make(tmp_path, JOB_DOCKER_GID="988")
+    opted_in = slot(0)
+    opted_in.job_docker = "host"
+    args = launcher.run_args(opted_in, "JIT")
+    assert "--group-add" in args
+    assert launcher.work_folder(opted_in) == str(tmp_path / "work" / "slot-0")
+    # Global default host, this repo opts out: no socket, container-local work dir.
+    launcher, _ = make(tmp_path, JOB_DOCKER="host", JOB_DOCKER_GID="988")
+    opted_out = slot(0)
+    opted_out.job_docker = "none"
+    args = launcher.run_args(opted_out, "JIT")
+    assert "--volume" not in args and "--group-add" not in args
+    assert launcher.work_folder(opted_out) == "/home/runner/_work"
+
+
+def test_startup_refuses_host_docker_without_the_work_dir_mount(tmp_path, monkeypatch):
+    launcher, _ = make(tmp_path, JOB_DOCKER="host", JOB_DOCKER_GID="988")
+    monkeypatch.setattr(launcher_mod, "work_dir_is_mounted", lambda path: False)
+    with pytest.raises(LauncherError, match="WORK_DIR"):
+        launcher.startup()
+
+
 def test_prepare_and_cleanup(tmp_path):
     launcher, docker = make(tmp_path, JOB_DOCKER="host", JOB_DOCKER_GID="988")
     work = tmp_path / "work" / "slot-0"

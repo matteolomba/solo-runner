@@ -168,6 +168,7 @@ class Slot:
         self.index = index
         self.repo = repo
         self.queued_at = queued_at  # created_at of the job that made us start it, if known
+        self.job_docker = None  # this repo's JOB_DOCKER override ("none"/"host"); None = global default
         self.name = ""
         self.runner_id = None
         self.got_job = threading.Event()
@@ -456,6 +457,7 @@ class Dispatcher:
     def start(self, job) -> Slot:
         with self._lock:
             slot = Slot(self._free_index(), job["repo"], job.get("created_at", ""))
+            slot.job_docker = self.config.job_docker_for(job["repo"])
             self._slots[slot.index] = slot
         slot.thread = threading.Thread(target=self._run_slot, args=(slot,), name=f"slot-{slot.index}", daemon=True)
         slot.thread.start()

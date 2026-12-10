@@ -11,8 +11,8 @@ from solo_runner.dispatcher import (
     label_mismatch,
     pick_jobs,
     prepare_runner_copy,
-    runner_name,
     runner_env,
+    runner_name,
 )
 
 

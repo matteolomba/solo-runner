@@ -155,6 +155,27 @@ def test_config_file_first_match_wins(tmp_path):
     assert config.labels_for("me/b") == ["rest"]
 
 
+def test_config_file_per_repo_job_docker(tmp_path):
+    text = "repos:\n  me/docker:\n    job_docker: host\n  me/plain:\n    job_docker: none\n"
+    env = {
+        "GITHUB_TOKEN": "a",
+        "RUNNER_ISOLATION": "container",
+        "RUNNER_IMAGE": "img:1",
+        "JOB_DOCKER_GID": "988",
+        "CONFIG_FILE": write_config(tmp_path, text),
+    }
+    config = load(env)
+    assert config.job_docker_for("me/docker") == "host"
+    assert config.job_docker_for("me/plain") == "none"
+    assert config.job_docker_for("me/other") is None  # global JOB_DOCKER applies
+
+
+def test_config_file_job_docker_needs_container_isolation(tmp_path):
+    text = "repos:\n  me/docker:\n    job_docker: host\n"
+    with pytest.raises(ConfigError, match="only applies with RUNNER_ISOLATION=container"):
+        load({"GITHUB_TOKEN": "a", "CONFIG_FILE": write_config(tmp_path, text)})
+
+
 @pytest.mark.parametrize("text", ["", "# nothing yet\n", "repos:\n"])
 def test_config_file_may_be_empty(tmp_path, text):
     config = load({"GITHUB_TOKEN": "a", "CONFIG_FILE": write_config(tmp_path, text)})
@@ -171,6 +192,7 @@ def test_config_file_may_be_empty(tmp_path, text):
         ("repos:\n  me/a:\n    max_concurrent: two\n", "whole number"),
         ("repos:\n  me/a:\n    max_concurrent: true\n", "whole number"),
         ("repos:\n  me/a:\n    labels: [a b]\n", "spaces"),
+        ("repos:\n  me/a:\n    job_docker: whenever\n", "job_docker must be none or host"),
         ("repos:\n  me/a: solo\n", "expected settings"),
         ("repos:\n  a/b/c:\n    labels: [x]\n", "owner/repo"),
         ("repos:\n  me/a:\n\tlabels: [x]\n", "line 3"),

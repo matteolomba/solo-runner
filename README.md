@@ -88,7 +88,9 @@ you trust before you start.
   job runs in a fresh container of its own that is removed afterwards
   ([Runner isolation](#runner-isolation)); solo-runner then needs Docker (the
   socket, or a socket proxy), which makes the dispatcher root-equivalent on
-  the host, but the jobs get no Docker unless `JOB_DOCKER=host`.
+  the host, but the jobs get no Docker unless `JOB_DOCKER=host` (globally, or
+  per repo with `job_docker: host` in the config file: only that repo's jobs
+  then get the socket, the others stay socketless).
 - **Your token stays out of jobs.** The dispatcher reads `GITHUB_TOKEN` and
   removes it from the environment before any runner starts. A job with the
   Docker socket can still read it from the container's configuration
@@ -194,7 +196,7 @@ with the `_FILE` suffix (`GITHUB_TOKEN_FILE`, `GITHUB_APP_PRIVATE_KEY_FILE`).
 | `WEBUI_LOG_LINES` | `2000` | Log lines the web UI keeps in memory (100 to 100000). |
 | `RUNNER_ISOLATION` | `process` | `process`: jobs run in solo-runner's container. `container`: each job in a fresh container of its own. See [Runner isolation](#runner-isolation). |
 | `RUNNER_IMAGE` | the running release | `container` only: image of the job containers, e.g. your own (see [Bring your own runner image](#bring-your-own-runner-image)). Required for builds without a release version. |
-| `JOB_DOCKER` | `none` | `container` only: `host` mounts the host's Docker socket into every job container. Read [Security](#security) first. |
+| `JOB_DOCKER` | `none` | `container` only: `host` mounts the host's Docker socket into every job container. A repo can override it with `job_docker` in the config file. Read [Security](#security) first. |
 | `JOB_DOCKER_SOCKET` | `/var/run/docker.sock` | `container` only: path of the Docker socket **on the host**, for `JOB_DOCKER=host`. |
 | `JOB_DOCKER_GID` | of the mounted socket | `container` only: the host's docker group, for `JOB_DOCKER=host` when solo-runner reaches Docker through a proxy. |
 | `JOB_TOOLCACHE_VOLUME` | – | `container` only: a named volume for `actions/setup-*` installs, shared by the job containers. |
@@ -245,6 +247,13 @@ repos:
   global `MAX_CONCURRENT` still applies on top, so a value above it has no
   effect. While a repo is at its limit, its jobs wait and younger jobs of other
   repos go first.
+- **`job_docker`** replaces `JOB_DOCKER` for the repo (`container` isolation
+  only): `host` gives only this repo's job containers the host Docker socket
+  (root on the host for those jobs, see [Security](#security)); `none`
+  withholds it even when the global default is `host`. Any repo using `host`
+  needs `WORK_DIR` mounted at the same path in the dispatcher container:
+  startup refuses to run runners without it, instead of leaking one job's
+  files into the next.
 - A setting left out keeps the value from the environment. Which repos are
   served is still decided by `REPOS` and `REPO_EXCLUDE` alone; an entry that
   matches no served repo is logged.
