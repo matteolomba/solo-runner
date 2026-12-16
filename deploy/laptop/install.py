@@ -248,8 +248,11 @@ def ensure_user(args, uid: int) -> None:
         if other is not None:
             raise InstallError(f"uid {uid} already belongs to {other}; pick another with --uid")
         run(["useradd", "--create-home", "--uid", str(uid), "--user-group", "--shell", "/bin/bash", args.user])
-    if grp.name2gid("docker") is not None:
-        run(["usermod", "-aG", "docker", args.user])
+    try:
+        grp.getgrnam("docker")
+    except KeyError:
+        return
+    run(["usermod", "-aG", "docker", args.user])
 
 
 def write_file(path: Path, content: str, mode: int, owner_uid=None) -> None:
