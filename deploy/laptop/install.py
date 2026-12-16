@@ -34,6 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TARGET = Path("/opt/solo-runner")
 DEFAULT_USER = "gh-runner"
 RUNNER_UID = 1001  # the uid inside the solo-runner image (USER 1001)
+CONTAINER_UID = 1001  # secrets/ and work/ are read and written by the container, not the host user
 DEFAULT_IMAGE = "solo-runner:laptop"
 DEFAULT_PREFIX = "lomba-laptop"
 SERVICE_NAME = "solo-runner"
@@ -448,20 +449,20 @@ def main(argv=None) -> int:
     secrets = target / "secrets"
     secrets.mkdir(parents=True, exist_ok=True)
     os.chmod(secrets, 0o700)
-    os.chown(secrets, uid, uid)
+    os.chown(secrets, CONTAINER_UID, CONTAINER_UID)
     (target / "work").mkdir(parents=True, exist_ok=True)
-    os.chown(target / "work", uid, uid)
+    os.chown(target / "work", CONTAINER_UID, CONTAINER_UID)
 
     if cfg["cred_mode"] == "pat":
         token = cfg.get("token") or Path(cfg["token_path"]).read_text().strip()
         if not token:
             raise InstallError("empty PAT")
-        write_file(secrets / "token", token + "\n", 0o600, uid)
+        write_file(secrets / "token", token + "\n", 0o600, CONTAINER_UID)
     else:
         key_path = Path(cfg["app_key_path"])
         if not key_path.is_file():
             raise InstallError(f"app key file not found: {key_path}")
-        write_file(secrets / "app.pem", key_path.read_text(), 0o600, uid)
+        write_file(secrets / "app.pem", key_path.read_text(), 0o600, CONTAINER_UID)
 
     write_file(target / "compose.yaml", render_compose(cfg), 0o644, uid)
     write_file(target / "config.yaml", render_config_yaml(cfg["docker_repos"]), 0o644, uid)
