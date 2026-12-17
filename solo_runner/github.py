@@ -249,11 +249,13 @@ class GitHub:
         return self.paginate(f"/repos/{repo}/actions/runners", key="runners")
 
     def set_variable(self, repo: str, name: str, value: str) -> None:
-        """Create a repository variable, or update it when it already exists (422)."""
+        """Create a repository variable, or update it when it already exists."""
         path = f"/repos/{repo}/actions/variables"
         try:
             self.request("POST", path, {"name": name, "value": value})
         except GitHubError as err:
-            if err.status != 422:  # 422 from the create endpoint means "already exists"
+            # The create endpoint answers 409 "Already exists - Variable already
+            # exists" (422 for some other validation errors of the same shape).
+            if err.status not in (409, 422):
                 raise
             self.request("PATCH", f"{path}/{name}", {"name": name, "value": value})
