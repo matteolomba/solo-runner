@@ -82,6 +82,11 @@ ENV SOLO_RUNNER_VERSION=${VERSION} \
     RUNNER_DIR=/home/runner \
     WORK_DIR=/srv/solo-runner/work
 
+# The base image ships /home/runner as 0777 (world-writable): pip and other
+# tools refuse to keep a cache in a directory writable by another user
+# ("PermissionError: /home/runner, writable by another user"). The runner is
+# always uid 1001, so owner-writable is enough.
+RUN chmod 755 /home/runner
 USER 1001
 WORKDIR /home/runner
 ENTRYPOINT ["/usr/bin/tini", "--", "python3", "-m", "solo_runner"]
