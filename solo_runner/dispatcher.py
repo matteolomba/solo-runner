@@ -51,15 +51,16 @@ ERRORS_KEPT = 20
 
 
 def job_matches(job_labels, config: Config, repo: str = None) -> bool:
-    """True if every label the job asks for is one this runner has, and the job
-    asks for all of the extra labels (so with LABELS set, plain `self-hosted`
-    jobs are left to other runners). `runs-on: solo` alone is enough when
-    LABELS=solo: GitHub hands a job to any runner that has all its labels.
-    The extra labels are the repo's own from the config file, if it has any."""
+    """True if every label the job asks for is one this runner has, and (unless
+    REQUIRE_OUR_LABELS is off) the job asks for all of the extra labels: with
+    LABELS set and other runners around, plain `self-hosted` jobs are left to
+    them. `runs-on: solo` alone is enough when LABELS=solo: GitHub hands a job
+    to any runner that has all its labels. The extra labels are the repo's own
+    from the config file, if it has any."""
     asked = {label.lower() for label in job_labels}
     ours = {label.lower() for label in config.runner_labels_for(repo)}
     wanted = {label.lower() for label in config.labels_for(repo)}
-    return bool(asked) and asked <= ours and wanted <= asked
+    return bool(asked) and asked <= ours and (wanted <= asked or not config.require_our_labels)
 
 
 def label_mismatch(job_labels, config: Config, repo: str = None) -> str:

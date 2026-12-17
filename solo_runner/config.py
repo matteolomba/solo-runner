@@ -63,6 +63,7 @@ class Config:
     metrics_addr: str = "0.0.0.0"
     log_format: str = "text"
     runner_trace: bool = False
+    require_our_labels: bool = True  # only take jobs asking for every extra label of this runner
     api_url: str = "https://api.github.com"
     arch: str = field(default_factory=_arch_label)
     config_file: str = ""
@@ -132,6 +133,7 @@ SETTINGS = (
     "REPO_EXCLUDE",
     "ALLOW_PUBLIC_REPOS",
     "LABELS",
+    "REQUIRE_OUR_LABELS",
     "MAX_CONCURRENT",
     "POLL_INTERVAL",
     "IDLE_TIMEOUT",
@@ -358,6 +360,7 @@ def load(env=None) -> Config:
     if config.log_format not in ("text", "json"):
         raise ConfigError(f"LOG_FORMAT must be text or json, got {config.log_format!r}")
     config.runner_trace = _bool(env, "RUNNER_TRACE", False)
+    config.require_our_labels = _bool(env, "REQUIRE_OUR_LABELS", True)
     config.mode = env.get("MODE", "").strip().lower() or "poll"
     if config.mode not in ("poll", "scaleset"):
         raise ConfigError(f"MODE must be poll or scaleset, got {config.mode!r}")

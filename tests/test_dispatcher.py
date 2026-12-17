@@ -99,6 +99,10 @@ def test_job_matches(tmp_path):
     assert job_matches(["self-hosted", "homelab"], config)
     assert job_matches(["self-hosted", "Linux", arch.upper(), "homelab"], config)
     assert not job_matches(["self-hosted"], config)  # LABELS set: plain self-hosted is someone else's
+    relaxed = make_config(tmp_path, LABELS="homelab", REQUIRE_OUR_LABELS="false")
+    assert job_matches(["self-hosted"], relaxed)  # single-host setup: take plain self-hosted too
+    assert job_matches(["self-hosted", "linux", arch], relaxed)
+    assert not job_matches(["self-hosted", "gpu"], relaxed)  # still a label we lack
     assert not job_matches(["self-hosted", "homelab", "gpu"], config)  # a label we lack
     assert not job_matches(["ubuntu-latest"], config)
     plain = make_config(tmp_path)

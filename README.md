@@ -194,7 +194,8 @@ with the `_FILE` suffix (`GITHUB_TOKEN_FILE`, `GITHUB_APP_PRIVATE_KEY_FILE`).
 | `REPOS` | `auto` | `auto`, or a list of `owner/repo` separated by spaces or commas. |
 | `REPO_EXCLUDE` | – | Glob patterns matched against `owner/repo` and `repo`, e.g. `*-archive`. |
 | `ALLOW_PUBLIC_REPOS` | `false` | Serve public repos too. Read [Security](#security) first. |
-| `LABELS` | – | Extra labels. Jobs must ask for all of them (strongly recommended, so the runner only takes jobs meant for it). `self-hosted`, `linux` and the architecture (`x64`/`arm64`) are always set. |
+| `LABELS` | – | Extra labels. Jobs must ask for all of them (strongly recommended, so the runner only takes jobs meant for it). `self-hosted`, `linux` and the architecture (`x64`/`arm64`) are always set. See `REQUIRE_OUR_LABELS` to relax that. |
+| `REQUIRE_OUR_LABELS` | `true` | With `LABELS` set, only take jobs that ask for all of them. Set to `false` on a host that is the only self-hosted runner: jobs asking just `self-hosted`/`linux`/the architecture are served too, instead of waiting forever. |
 | `MAX_CONCURRENT` | `1` | Jobs running at the same time on this host, across all repos. |
 | `POLL_INTERVAL` | `30` | Seconds between two scans (minimum 5). |
 | `IDLE_TIMEOUT` | `300` | Seconds a runner waits for its job before it is removed. |
