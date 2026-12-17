@@ -2,6 +2,8 @@ import io
 import json
 import urllib.error
 
+import pytest
+
 from solo_runner.github import GitHub, TokenAuth
 
 
