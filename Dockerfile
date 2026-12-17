@@ -38,10 +38,12 @@ USER 0
 # processes a job leaves behind and forwards SIGTERM. libatomic1 is on
 # GitHub-hosted runners but not in the runner image, and the Node binaries
 # that actions/setup-node and pnpm/action-setup install need it
-# (libatomic.so.1, exit code 127 without it).
+# (libatomic.so.1, exit code 127 without it). build-essential/pkg-config are
+# for cgo packages: without a C compiler Go silently disables cgo and reports
+# "build constraints exclude all Go files" (seen with onnxruntime_go).
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 tini ca-certificates libatomic1 \
+    && apt-get install -y --no-install-recommends python3 tini ca-certificates libatomic1 build-essential pkg-config \
     && rm -rf /var/lib/apt/lists/* \
     && case "${TARGETARCH:-amd64}" in \
          amd64) arch=x86_64 sum="$COMPOSE_SHA256_AMD64" gh_arch=amd64 gh_sum="$GH_SHA256_AMD64" ;; \
